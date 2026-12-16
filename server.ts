@@ -42,6 +42,8 @@ const BLOCKED_EXACT_PATHS = new Set([
   '/vite.config.ts',
   '/metadata.json',
   '/walkthrough.md',
+  '/_redirects',
+  '/_headers',
 ]);
 
 const BLOCKED_PREFIXES = ['/data', '/.git', '/.env', '/.aistudio', '/.playwright-cli'];

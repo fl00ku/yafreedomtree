@@ -24,6 +24,7 @@ import { MenuOverlay } from './components/MenuOverlay.tsx';
 import { CartDrawer } from './components/CartDrawer.tsx';
 import { ContactModal } from './components/ContactModal.tsx';
 import { Footer } from './components/Footer.tsx';
+import { PUBLIC_STOREFRONT_FALLBACK } from './data/publicCatalog.ts';
 
 const STORAGE_KEYS = {
   language: 'yft_language',
@@ -93,48 +94,54 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [contactOpen, setContactOpen] = useState(false);
 
-  // Sync storefront catalog & inventory from backend API
+  // Sync storefront catalog & inventory from backend API (with frozen static-host fallback)
   useEffect(() => {
     let active = true;
+
+    const applyStorefront = (data: PublicStorefrontData) => {
+      if (!active) return;
+      const safeStorefront = deepFreeze({
+        ...data,
+        brand: {
+          ...data.brand,
+          instagramUrl: sanitizeAllowedExternalUrl(
+            data.brand.instagramUrl,
+            ['www.instagram.com', 'instagram.com'],
+            'https://www.instagram.com/yafreedomtree/'
+          ),
+          whatsappUrl: sanitizeAllowedExternalUrl(
+            data.brand.whatsappUrl,
+            ['wa.me'],
+            'https://wa.me/5511914872995'
+          ),
+        },
+      });
+      setStorefront(safeStorefront);
+      setLoadFailed(false);
+      // Clamp any persisted cart items against authoritative stock
+      setCartItems((prev) =>
+        prev
+          .map((item) => {
+            const prod = safeStorefront.products.find((p) => p.id === item.productId);
+            if (!prod) return null;
+            const qty = clampQuantity(item.quantity, prod.stock);
+            return qty > 0 ? { productId: prod.id, quantity: qty } : null;
+          })
+          .filter((item): item is CartItem => item !== null)
+      );
+    };
+
     fetch('/api/storefront', { cache: 'no-store' })
-      .then((res) => {
-        if (!res.ok) throw new Error('STOREFRONT_FETCH_FAILED');
-        return res.json();
+      .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('application/json')) {
+          throw new Error('STOREFRONT_STATIC_FALLBACK');
+        }
+        return (await res.json()) as PublicStorefrontData;
       })
-      .then((data: PublicStorefrontData) => {
-        if (!active) return;
-        const safeStorefront = deepFreeze({
-          ...data,
-          brand: {
-            ...data.brand,
-            instagramUrl: sanitizeAllowedExternalUrl(
-              data.brand.instagramUrl,
-              ['www.instagram.com', 'instagram.com'],
-              'https://www.instagram.com/yafreedomtree/'
-            ),
-            whatsappUrl: sanitizeAllowedExternalUrl(
-              data.brand.whatsappUrl,
-              ['wa.me'],
-              'https://wa.me/5511914872995'
-            ),
-          },
-        });
-        setStorefront(safeStorefront);
-        setLoadFailed(false);
-        // Clamp any persisted cart items against authoritative server stock
-        setCartItems((prev) =>
-          prev
-            .map((item) => {
-              const prod = data.products.find((p) => p.id === item.productId);
-              if (!prod) return null;
-              const qty = clampQuantity(item.quantity, prod.stock);
-              return qty > 0 ? { productId: prod.id, quantity: qty } : null;
-            })
-            .filter((item): item is CartItem => item !== null)
-        );
-      })
+      .then(applyStorefront)
       .catch(() => {
-        if (active) setLoadFailed(true);
+        applyStorefront(PUBLIC_STOREFRONT_FALLBACK);
       });
     return () => {
       active = false;

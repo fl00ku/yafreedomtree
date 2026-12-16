@@ -75,6 +75,7 @@ export function CartDrawer({
         items: cartItems,
         currency,
         language,
+        products,
       })
       .then((res) => {
         if (!cancelled) {
