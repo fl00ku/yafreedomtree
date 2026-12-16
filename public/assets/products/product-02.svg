@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" fill="none">
+  <!-- Transparent isolated garment placeholder 02: Wide Archive Trouser -->
+  <defs>
+    <linearGradient id="g2" x1="160" y1="80" x2="440" y2="650" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#202020"/>
+      <stop offset="50%" stop-color="#121212"/>
+      <stop offset="100%" stop-color="#1e1e1e"/>
+    </linearGradient>
+  </defs>
+  <!-- Waistband & Wide Leg Silhouette -->
+  <path d="M196 84 L404 84 L416 184 L446 636 L326 638 L302 276 L298 276 L274 638 L154 636 L184 184 Z" fill="url(#g2)" stroke="#2b2b2b" stroke-width="1.2"/>
+  <!-- Waistband seam & belt loops -->
+  <path d="M193 114 L407 114" stroke="#333333" stroke-width="1.2"/>
+  <rect x="218" y="85" width="7" height="29" stroke="#333333" stroke-width="1" fill="#181818"/>
+  <rect x="296" y="85" width="8" height="29" stroke="#333333" stroke-width="1" fill="#181818"/>
+  <rect x="375" y="85" width="7" height="29" stroke="#333333" stroke-width="1" fill="#181818"/>
+  <!-- Fly & Pleats -->
+  <path d="M300 114 L300 228 C300 240, 292 246, 286 248" stroke="#303030" stroke-width="1.1"/>
+  <path d="M242 114 L224 624" stroke="#282828" stroke-width="1" opacity="0.85"/>
+  <path d="M358 114 L376 624" stroke="#282828" stroke-width="1" opacity="0.85"/>
+  <!-- Pocket openings -->
+  <path d="M191 124 C205 154, 206 184, 184 202" stroke="#333333" stroke-width="1"/>
+  <path d="M409 124 C395 154, 394 184, 416 202" stroke="#333333" stroke-width="1"/>
+  <!-- Bottom hem stitch -->
+  <path d="M156 620 L275 622" stroke="#2e2e2e" stroke-width="1"/>
+  <path d="M325 622 L444 620" stroke="#2e2e2e" stroke-width="1"/>
+</svg>
