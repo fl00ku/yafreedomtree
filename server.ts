@@ -42,15 +42,13 @@ const BLOCKED_EXACT_PATHS = new Set([
   '/vite.config.ts',
   '/metadata.json',
   '/walkthrough.md',
-  '/index.html',
 ]);
 
 const BLOCKED_PREFIXES = ['/data', '/.git', '/.env', '/.aistudio', '/.playwright-cli'];
 
-function loadStoreConfig(): RawStoreFile {
-  const raw = fs.readFileSync(STORE_DATA_PATH, 'utf-8');
-  return deepFreeze(JSON.parse(raw) as RawStoreFile);
-}
+let cachedStoreMtimeMs = -1;
+let cachedRawStore: RawStoreFile | null = null;
+let cachedPublicStorefront: PublicStorefrontData | null = null;
 
 function sanitizePublicStorefront(raw: RawStoreFile): PublicStorefrontData {
   // Expose internal localAddonBrl only once its purpose is explicitly enabled
@@ -111,6 +109,27 @@ function sanitizePublicStorefront(raw: RawStoreFile): PublicStorefrontData {
   });
 }
 
+function getStoreData(): { raw: RawStoreFile; publicStorefront: PublicStorefrontData } {
+  try {
+    const stat = fs.statSync(STORE_DATA_PATH);
+    if (cachedRawStore && cachedPublicStorefront && stat.mtimeMs === cachedStoreMtimeMs) {
+      return { raw: cachedRawStore, publicStorefront: cachedPublicStorefront };
+    }
+    const rawText = fs.readFileSync(STORE_DATA_PATH, 'utf-8');
+    const parsed = deepFreeze(JSON.parse(rawText) as RawStoreFile);
+    const sanitized = sanitizePublicStorefront(parsed);
+    cachedStoreMtimeMs = stat.mtimeMs;
+    cachedRawStore = parsed;
+    cachedPublicStorefront = sanitized;
+    return { raw: parsed, publicStorefront: sanitized };
+  } catch (err) {
+    if (cachedRawStore && cachedPublicStorefront) {
+      return { raw: cachedRawStore, publicStorefront: cachedPublicStorefront };
+    }
+    throw err;
+  }
+}
+
 function createSlidingRateLimiter(windowMs: number, maxRequests: number) {
   const hits = new Map<string, number[]>();
 
@@ -144,8 +163,6 @@ function createSlidingRateLimiter(windowMs: number, maxRequests: number) {
 function hasAllowedSameOrigin(req: Request): boolean {
   const originHeader = req.get('origin');
   if (!originHeader) {
-    // Same-origin non-fetch or headless requests without Origin are handled on read-only/stateless endpoints;
-    // still check Sec-Fetch-Site when present.
     const fetchSite = req.get('sec-fetch-site');
     if (fetchSite && fetchSite === 'cross-site') {
       return false;
@@ -155,17 +172,32 @@ function hasAllowedSameOrigin(req: Request): boolean {
 
   try {
     const originHost = new URL(originHeader).host.toLowerCase();
+    const candidateHosts = new Set<string>();
+
     const forwardedHost = req.get('x-forwarded-host');
-    const hostHeader = forwardedHost || req.get('host');
-    if (!hostHeader) return false;
-    const expectedHost = hostHeader.split(',')[0].trim().toLowerCase();
-    return originHost === expectedHost;
+    if (forwardedHost) {
+      for (const part of forwardedHost.split(',')) {
+        const trimmed = part.trim().toLowerCase();
+        if (trimmed) candidateHosts.add(trimmed);
+      }
+    }
+
+    const hostHeader = req.get('host');
+    if (hostHeader) {
+      for (const part of hostHeader.split(',')) {
+        const trimmed = part.trim().toLowerCase();
+        if (trimmed) candidateHosts.add(trimmed);
+      }
+    }
+
+    if (candidateHosts.size === 0) return false;
+    return candidateHosts.has(originHost);
   } catch {
     return false;
   }
 }
 
-function isBlockedNormalizedPath(rawUrlPath: string, isProd: boolean): boolean {
+function isBlockedNormalizedPath(rawUrlPath: string, useProdStatic: boolean): boolean {
   let decoded: string;
   try {
     decoded = decodeURIComponent(rawUrlPath);
@@ -183,7 +215,7 @@ function isBlockedNormalizedPath(rawUrlPath: string, isProd: boolean): boolean {
   }
 
   // Allow Vite's dev-mode pre-bundled dependency cache while blocking all dotfiles/dotdirs
-  if (!isProd && normalized.startsWith('/node_modules/.vite/')) {
+  if (!useProdStatic && normalized.startsWith('/node_modules/.vite/')) {
     return false;
   }
 
@@ -205,7 +237,7 @@ function isBlockedNormalizedPath(rawUrlPath: string, isProd: boolean): boolean {
     return true;
   }
 
-  if (isProd && (normalized === '/src' || normalized.startsWith('/src/'))) {
+  if (useProdStatic && (normalized === '/src' || normalized.startsWith('/src/'))) {
     return true;
   }
 
@@ -214,16 +246,27 @@ function isBlockedNormalizedPath(rawUrlPath: string, isProd: boolean): boolean {
 
 async function createServer() {
   const app = express();
-  const isProd = process.env.NODE_ENV === 'production';
+  const distDir = path.resolve(__dirname, 'dist');
+  const distIndexPath = path.join(distDir, 'index.html');
+  const hasDistBuild = fs.existsSync(distIndexPath);
+  const isDevLifecycle =
+    process.env.NODE_ENV === 'development' || process.env.npm_lifecycle_event === 'dev';
+  const useProdStatic = process.env.NODE_ENV === 'production' || (!isDevLifecycle && hasDistBuild);
 
-  app.set('trust proxy', 1);
+  app.set('trust proxy', true);
   app.disable('x-powered-by');
   app.set('etag', false);
 
+  // Health endpoints for Cloud Run / load balancer readiness probes
+  app.get(['/healthz', '/api/health'], (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({ ok: true });
+  });
+
   // Hardened baseline security headers & Content Security Policy (iframe-safe for AI Studio preview)
   app.use((req, res, next) => {
-    const scriptPolicy = isProd ? "script-src 'self'" : "script-src 'self' 'unsafe-inline'";
-    const connectPolicy = isProd ? "connect-src 'self'" : "connect-src 'self' ws: wss:";
+    const scriptPolicy = useProdStatic ? "script-src 'self'" : "script-src 'self' 'unsafe-inline'";
+    const connectPolicy = useProdStatic ? "connect-src 'self'" : "connect-src 'self' ws: wss:";
     const csp = [
       "default-src 'self'",
       scriptPolicy,
@@ -247,7 +290,7 @@ async function createServer() {
       'camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()'
     );
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
 
     if (req.secure || req.get('x-forwarded-proto') === 'https') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -258,12 +301,17 @@ async function createServer() {
 
   // Strict method and path blocking before any handler or static/Vite middleware
   app.use((req, res, next) => {
-    if (isBlockedNormalizedPath(req.path, isProd)) {
+    if (isBlockedNormalizedPath(req.path, useProdStatic)) {
       res.status(403).end();
       return;
     }
 
     const method = req.method.toUpperCase();
+    if (method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
     if (method === 'POST' && req.path === '/api/checkout/prepare') {
       next();
       return;
@@ -279,15 +327,15 @@ async function createServer() {
 
   app.use(express.json({ limit: '8kb', strict: true }));
 
-  const storefrontLimiter = createSlidingRateLimiter(60_000, 90);
-  const checkoutLimiter = createSlidingRateLimiter(60_000, 25);
+  const storefrontLimiter = createSlidingRateLimiter(60_000, 300);
+  const checkoutLimiter = createSlidingRateLimiter(60_000, 40);
 
   // Public read-only storefront endpoint
   app.get('/api/storefront', storefrontLimiter, (_req, res) => {
     try {
-      const store = loadStoreConfig();
+      const { publicStorefront } = getStoreData();
       res.setHeader('Cache-Control', 'no-store');
-      res.json(sanitizePublicStorefront(store));
+      res.json(publicStorefront);
     } catch {
       res.status(500).json({ ok: false, message: 'Unable to load storefront catalog.' });
     }
@@ -322,7 +370,7 @@ async function createServer() {
       const currency: CurrencyCode = body.currency;
       const language: LanguageCode = body.language;
 
-      const store = loadStoreConfig();
+      const { raw: store } = getStoreData();
       const validation = validateCheckoutRequest(body.items, store.products, currency);
 
       if (!validation.valid) {
@@ -372,7 +420,7 @@ async function createServer() {
     res.status(404).json({ ok: false, message: 'Not found.' });
   });
 
-  if (!isProd) {
+  if (!useProdStatic) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -380,10 +428,13 @@ async function createServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir, { dotfiles: 'ignore' }));
+    app.use(express.static(distDir, { dotfiles: 'ignore', fallthrough: true }));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (!fs.existsSync(distIndexPath)) {
+        res.status(503).json({ ok: false, message: 'Storefront build is unavailable.' });
+        return;
+      }
+      res.sendFile(distIndexPath);
     });
   }
 
@@ -406,10 +457,32 @@ async function createServer() {
     });
   });
 
+  // Warm store config cache on boot so startup catches malformed store.json early
+  getStoreData();
+
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
+  const server = app.listen(port, '0.0.0.0', () => {
     console.log(`yafreedomtree server running on port ${port}`);
   });
+
+  // Keep-alive alignment for Cloud Run / GCP Load Balancer so proxies don't encounter 502 resets
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+
+  server.on('error', (err) => {
+    console.error('Server listen error:', err);
+    process.exit(1);
+  });
+
+  const shutdown = () => {
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5_000).unref();
+  };
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 createServer().catch((err) => {
